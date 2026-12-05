@@ -16,10 +16,9 @@ Complete **flexible and parameterized industrial palletizing** application devel
 
 ## Video Demonstration (URSim + Real-Time RTDE)
 
-[![Watch UR10 Palletizer Simulation in URSim](media/palletizer_preview.png)](media/palletizer_demo.mp4)
+[![Watch UR10 Palletizer Simulation in URSim](media/palletizer_preview.png)](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/validation.html)
 
-> **[Open / download full video (`media/palletizer_demo.mp4`)](media/palletizer_demo.mp4)** — live validation of **Recipe #3** (`3×2×2`, fixed pitch `100×110 mm`, serpentine sweep + 90° interlocking rotation on Layer 2), showcasing real-time updates to `folga_z` (`0.060 → 0.080 m`), `speed_slider` (`100% → 90%`), and `PAUSE` / `RESUME` commands from the Python CLI.  
-> *(An embedded HTML5 video player is also available on the [Sphinx Validation & Demo Page](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/validation.html).)*
+> **[Watch the embedded simulation video on the Sphinx Validation Page](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/validation.html)** — live validation of **Recipe #3** (`3×2×2`, fixed pitch `100×110 mm`, serpentine sweep + 90° interlocking rotation on Layer 2), showcasing real-time updates to `folga_z` (`0.060 → 0.080 m`), `speed_slider` (`100% → 90%`), and `PAUSE` / `RESUME` commands from the Python CLI.
 
 ---
 

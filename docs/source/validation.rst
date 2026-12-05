@@ -12,10 +12,9 @@ external Python CLI:
 
 .. raw:: html
 
-   <video width="100%" controls poster="palletizer_preview.png" style="border-radius: 6px; border: 1px solid #ddd;">
+   <video width="100%" controls controlsList="nodownload" disablePictureInPicture oncontextmenu="return false;" poster="palletizer_preview.png" style="border-radius: 6px; border: 1px solid #ddd;">
      <source src="palletizer_demo.mp4" type="video/mp4">
      Your browser does not support embedded HTML5 video playback.
-     <a href="palletizer_demo.mp4">Download palletizer_demo.mp4</a>.
    </video>
 
 RTDE Telemetry Plots (300 DPI)
