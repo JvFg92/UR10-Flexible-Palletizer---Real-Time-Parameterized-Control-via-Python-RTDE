@@ -2,7 +2,8 @@
 
 **Plataforma:** Universal Robots UR10 (CB3 / Polyscope 3.15) · URSim em Docker  
 **Protocolo de Comunicação:** RTDE v2 (TCP `30004`) + Secondary Interface (TCP `30002` opcional)  
-**Linguagens / Ferramentas:** URScript (`.script` / `.urp`) e Python 3.10+ (`uv`)
+**Linguagens / Ferramentas:** URScript (`.script` / `.urp`) e Python 3.10+ (`uv`)  
+**Documentação Sphinx:** [https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/)
 
 ---
 
@@ -19,35 +20,50 @@ Este trabalho desenvolve e valida no URSim uma célula de **paletização flexí
 
 Optou-se pelo protocolo **RTDE (Real-Time Data Exchange, v2)** sobre TCP na porta `30004` em vez de Socket TCP/IP genérico pelas seguintes razões técnicas:
 
-* **Determinismo e baixa latência:** o RTDE sincroniza registradores diretamente com o ciclo real do controlador (até 125 Hz no CB3) sem bloqueios de parsing textual ou necessidade de gerenciar reconexões/framing manual dentro do URScript.
+* **Determinismo e baixa latência:** o RTDE sincroniza registradores diretamente com o ciclo real do controlador (até 125 Hz no CB3) sem bloqueios de parsing textual ou gerenciamento manual de framing no URScript.
 * **Ajuste em tempo real sem interromper o movimento:** variáveis operacionais (velocidades, acelerações, folga vertical, tempo de vácuo e `speed_slider_fraction`) são lidas pela thread URScript em paralelo ao planejamento de trajetória.
 * **Isolamento de rede no Docker:** utiliza a porta `30004` já exposta em `127.0.0.1` no container `universalrobots/ursim_cb3`, sem exigir roteamento reverso do container para o host.
-* **Faixa segura de registradores:** emprega exclusivamente registradores de propósito geral **GP `24–32`** (dentro da faixa `24–47`), evitando qualquer conflito com interfaces Fieldbus internas (GP `0–23`).
+* **Faixa segura de registradores:** emprega exclusivamente registradores de propósito geral **GP `24–32`** (dentro da faixa `24–47`), evitando conflito com interfaces Fieldbus internas (GP `0–23`).
 
-Para evitar conflito de propriedade exclusiva de registradores (típico quando se usa `RTDEControlInterface` de bibliotecas que assumem o controle completo do robô), foi implementado um **cliente RTDE v2 binário próprio em Python puro** (`src/ur10_palletizer/rtde_client.py`), garantindo compatibilidade direta com o URScript executando no URSim.
+Para evitar conflito de propriedade exclusiva de registradores (comum ao usar `RTDEControlInterface` de bibliotecas que assumem o controle completo do robô), foi implementado um **cliente RTDE v2 binário próprio em Python puro** (`src/ur10_palletizer/rtde_client.py`), garantindo coexistência direta com o URScript executando no URSim.
 
 ---
 
 ## 3. Cálculo Dinâmico de Trajetórias por Pontos Genéricos
 
-A lógica evolui o script base `paletizer.txt` utilizando um conjunto mínimo de poses genéricas: `home`, `ponto_caixa`, `palet_start`, `borda_origem`, `borda_eixo_x`, `borda_eixo_y` e `caixa_0_pos` (com flag `MODO_ENSINO_MANUAL` permitindo reensino via Freedrive `get_tcp()`).
+A lógica evolui o script base `paletizer.txt` utilizando um conjunto mínimo de poses genéricas: `home`, `ponto_caixa`, `palet_start`, `borda_origem` ($\mathbf{p}_{\text{orig}}$), `borda_eixo_x` ($\mathbf{p}_{x}$), `borda_eixo_y` ($\mathbf{p}_{y}$) e `caixa_0_pos` ($\mathbf{p}_{0}$), com a flag `MODO_ENSINO_MANUAL` permitindo reensino via Freedrive `get_tcp()`.
 
 Definindo os vetores diretores do palete no plano $XY$:
 
-$$\mathbf{v} = \text{borda\_eixo\_x}_{xy} - \text{borda\_origem}_{xy}, \qquad \mathbf{u} = \text{borda\_eixo\_y}_{xy} - \text{borda\_origem}_{xy}$$
+```math
+\mathbf{v} = \mathbf{p}_{x} - \mathbf{p}_{\text{orig}}, \qquad
+\mathbf{u} = \mathbf{p}_{y} - \mathbf{p}_{\text{orig}}
+```
 
 Os vetores de passo $(\Delta\mathbf{p}_x, \Delta\mathbf{p}_y)$ são calculados conforme o modo selecionado na receita:
 
 * **Modo `0` (Auto-bordas):** distribui $N_x \times N_y$ caixas exatamente entre os cantos do palete:
-  $$\Delta\mathbf{p}_x = \frac{\mathbf{v}}{\max(1,\, N_x - 1)}, \qquad \Delta\mathbf{p}_y = \frac{\mathbf{u}}{\max(1,\, N_y - 1)}$$
+
+```math
+\Delta\mathbf{p}_x = \frac{\mathbf{v}}{\max(1, N_x - 1)}, \qquad
+\Delta\mathbf{p}_y = \frac{\mathbf{u}}{\max(1, N_y - 1)}
+```
+
 * **Modo `1` (Passo fixo):** projeta espaçamentos físicos $(d_x, d_y)$ ao longo dos eixos normalizados do palete:
-  $$\Delta\mathbf{p}_x = d_x \frac{\mathbf{v}}{\Vert{}\mathbf{v}\Vert{}}, \qquad \Delta\mathbf{p}_y = d_y \frac{\mathbf{u}}{\Vert{}\mathbf{u}\Vert{}}$$
 
-Para cada caixa $(i, j, k)$, com $i \in [0, N_x-1]$, $j \in [0, N_y-1]$ e camada $k \in [0, N_z-1]$, a pose alvo e a aproximação vertical são dadas por:
+```math
+\Delta\mathbf{p}_x = d_x \frac{\mathbf{v}}{\|\mathbf{v}\|}, \qquad
+\Delta\mathbf{p}_y = d_y \frac{\mathbf{u}}{\|\mathbf{u}\|}
+```
 
-$$\mathbf{p}_{\text{alvo}}(i,j,k) = \mathbf{p}_{\text{caixa\_0}} + i\,\Delta\mathbf{p}_x + j\,\Delta\mathbf{p}_y + k\,h_{\text{caixa}}\,\hat{\mathbf{z}}, \qquad T_{\text{final}} = \operatorname{pose\_trans}\!\big(T_{\text{alvo}},\, R_z(\theta_k)\big)$$
+Para cada caixa $(i, j, k)$, com $i \in [0, N_x-1]$, $j \in [0, N_y-1]$ e camada $k \in [0, N_z-1]$, a pose alvo e a composição de rotação (aplicada em URScript via `pose_trans()`) são dadas por:
 
-onde $\theta_k = \pi/2$ nas camadas ímpares quando `alternar_camada = 1` (amarração estrutural + varredura serpentina), e a pose de aproximação/recuo é atualizada dinamicamente como $z_{\text{topo}} = z_{\text{alvo}} + \text{folga\_z}$.
+```math
+\mathbf{p}_{\text{alvo}}(i,j,k) = \mathbf{p}_{0} + i \Delta\mathbf{p}_x + j \Delta\mathbf{p}_y + k h_{\text{caixa}} \hat{\mathbf{z}}, \qquad
+T_{\text{final}} = T_{\text{alvo}} \cdot R_z(\theta_k)
+```
+
+onde $\theta_k = \pi / 2$ nas camadas ímpares quando `alternar_camada = 1` (amarração estrutural + varredura serpentina), e a pose de aproximação/recuo é atualizada dinamicamente como $z_{\text{topo}} = z_{\text{alvo}} + z_{\text{folga}}$ (em que $z_{\text{folga}}$ corresponde ao parâmetro RTDE `folga_z`).
 
 ---
 
@@ -93,7 +109,7 @@ onde $\theta_k = \pi/2$ nas camadas ímpares quando `alternar_camada = 1` (amarr
 
 ---
 
-## 5. Resultados da Validação no URSim
+## 5. Resultados da Validação, Gráficos e Demonstração em Vídeo
 
 A solução foi validada em três etapas progressivas no container `ursim_ur10` (`127.0.0.1`):
 
@@ -101,7 +117,23 @@ A solução foi validada em três etapas progressivas no container `ursim_ur10` 
 | :--- | :--- | :--- |
 | **1. Handshake RTDE** (`scripts/test_rtde_handshake.py`) | Troca ao vivo de receita (`7 → 12`), `vel_l` (`0.250 → 0.350 m/s`) e `folga_z` (`0.060 → 0.080 m`) | Eco exato nos registradores GP de saída, `heartbeat` contínuo (`4 → 15`) e parada controlada em `STOPPED`. |
 | **2. Ciclo Automatizado** (`scripts/test_palletizer_cycle.py`) | Receita #1 (`2×2×2`, 8 caixas, Auto-bordas, Serpentina + 90°) com `PAUSE`/`RESUME` na caixa 2 e ajuste ao vivo na caixa 4 | Conclusão de `8/8` caixas (`COMPLETED`, `heartbeat=11897`), transição `RUNNING → PAUSED → RUNNING`, atualização instantânea de `vel_l` (`0.220 → 0.350 m/s`), `folga_z` (`0.050 → 0.080 m`) e slider (`100% → 85%`). |
-| **3. Supervisor Interativo + CSV** (`main.py --log`) | Seleção da Receita #3 (`3×2×2`, 12 caixas, Passo fixo `100×110 mm`, Serpentina + 90°) + alterações via CLI | Aplicação da receita sem reiniciar o URScript, atualização ao vivo de `folga_z` (`0.060 → 0.080 m`) e slider (`100% → 90%`), pausa/retomada limpa (`ciclo = 8.06 s`), amarração de 90° validada na Camada 2 e log completo salvo em `data/palletizer_20261205_155759.csv`. |
+| **3. Supervisor Interativo + CSV** (`main.py --log`) | Seleção da Receita #3 (`3×2×2`, 12 caixas, Passo fixo `100×110 mm`, Serpentina + 90°) + alterações via CLI | Aplicação sem reiniciar o URScript, atualização ao vivo de `folga_z` (`0.060 → 0.080 m`) e slider (`100% → 90%`), pausa/retomada limpa, amarração de 90° validada na Camada 2 e log completo salvo em `data/palletizer_20261205_155759.csv`. |
+
+### 5.1 Análise Gráfica da Telemetria Coletada
+
+Os gráficos gerados por `uv run python scripts/plot_telemetry.py` confirmam a aderência entre a trajetória executada, a comutação da ventosa (`DO[0]`) e os ajustes operacionais enviados em tempo real:
+
+![Figura 1 — Trajetória 3D e projeção XY do TCP](figures/fig1_tcp_trajectory_3d.png)
+
+![Figura 2 — Evolução de Z(t), parâmetros RTDE em tempo real e máquina de estados](figures/fig2_realtime_parameters_states.png)
+
+![Figura 3 — Tempo de ciclo por caixa e integridade do Heartbeat RTDE](figures/fig3_cycle_times_heartbeat.png)
+
+### 5.2 Demonstração em Vídeo
+
+[![Assistir vídeo de validação no URSim](media/palletizer_preview.png)](media/palletizer_demo.mp4)
+
+* **Arquivo de vídeo:** [`media/palletizer_demo.mp4`](media/palletizer_demo.mp4) (também reproduzível diretamente no navegador na página [Validação & Demonstração do Sphinx](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/validation.html)).
 
 ---
 
@@ -123,19 +155,9 @@ A solução foi validada em três etapas progressivas no container `ursim_ur10` 
    ```bash
    uv run main.py --host 127.0.0.1 --log
    ```
-   *(Para executar a partir do programa `.urp` aberto no Polyscope, adicione a flag `--no-upload`.)*
+   *(Para executar a partir do programa `.urp` aberto no Polyscope, adicione `--no-upload`.)*
 
-4. **Fluxo típico na CLI (`ur10-palletizer>`):**
-   ```text
-   recipes
-   load 3
-   start
-   set vel_l 0.35
-   set folga_z 0.08
-   set slider 0.90
-   pause
-   status
-   start
-   watch
-   quit
+4. **Regenerar gráficos de telemetria a partir do último CSV coletado:**
+   ```bash
+   uv run python scripts/plot_telemetry.py
    ```
