@@ -1,0 +1,478 @@
+# ==============================================================================
+# Paletizacao Flexivel e Parametrizada em URScript controlada em Tempo Real via RTDE
+# Baseado em paletizer.txt (ensino por pontos genericos + calculo vetorial)
+# Registradores GP 24-32 (faixa livre de conflitos no UR CB3)
+# ==============================================================================
+
+# Altere para True se desejar reensinar as poses manualmente via Freedrive (get_tcp)
+global MODO_ENSINO_MANUAL = False
+
+# Codigos de estado publicados em output_int_register_24
+global ST_IDLE         = 0
+global ST_RUNNING      = 1
+global ST_PAUSED       = 2
+global ST_COMPLETED    = 3
+global ST_ERROR_SAFETY = 4
+global ST_STOPPED      = 5
+
+# Estado e sinais sincronizados pela thread RTDE
+global g_state            = ST_IDLE
+global g_paused           = False
+global g_stop_req         = False
+global g_start_req        = False
+global g_shutdown         = False
+global g_prev_cmd         = 0
+global g_heartbeat        = 0
+global g_clock_s          = 0.0
+
+# Receita ativa (travada ao receber APPLY_RECIPE=4 ou antes de iniciar)
+global g_recipe_id        = 1
+global g_qtd_x            = 2
+global g_qtd_y            = 2
+global g_qtd_z            = 1
+global g_modo_espacamento = 0
+global g_alternar_camada  = 0
+global g_altura_caixa     = 0.045
+global g_passo_x          = 0.080
+global g_passo_y          = 0.080
+
+# Parametros operacionais atualizados em tempo real (a cada segmento)
+global g_vel_j            = 0.60
+global g_acc_j            = 0.80
+global g_vel_l            = 0.20
+global g_acc_l            = 0.80
+global g_folga_z          = 0.05
+global g_tempo_vacuo      = 0.30
+
+# Progresso e telemetria
+global g_current_box      = 0
+global g_total_boxes      = 4
+global g_current_i        = 0
+global g_current_j        = 0
+global g_current_k        = 0
+global g_vacuum_active    = 0
+global g_last_cycle_s     = 0.0
+
+def clamp_val(val, lo, hi):
+  if val < lo:
+    return lo
+  elif val > hi:
+    return hi
+  end
+  return val
+end
+
+def clamp_int(val, lo, hi):
+  if val < lo:
+    return lo
+  elif val > hi:
+    return hi
+  end
+  return val
+end
+
+def get_tcp(nome_do_ponto):
+  freedrive_mode()
+  popup("Mova o robo para: " + nome_do_ponto + " e aperte Continuar.", title="Ensino", warning=False, error=False, blocking=True)
+  end_freedrive_mode()
+  sleep(0.5)
+  return get_actual_tcp_pose()
+end
+
+def publicar_telemetria():
+  write_output_integer_register(24, g_state)
+  write_output_integer_register(25, g_recipe_id)
+  write_output_integer_register(26, g_current_box)
+  write_output_integer_register(27, g_total_boxes)
+  write_output_integer_register(28, g_current_i)
+  write_output_integer_register(29, g_current_j)
+  write_output_integer_register(30, g_current_k)
+  write_output_integer_register(31, g_vacuum_active)
+  write_output_integer_register(32, g_heartbeat)
+  write_output_float_register(24, g_last_cycle_s)
+  write_output_float_register(25, g_vel_l)
+  write_output_float_register(26, g_folga_z)
+end
+
+def carregar_receita_rtde():
+  rx_id = read_input_integer_register(25)
+  if rx_id > 0:
+    g_recipe_id = rx_id
+  end
+  g_qtd_x            = clamp_int(read_input_integer_register(26), 1, 10)
+  g_qtd_y            = clamp_int(read_input_integer_register(27), 1, 10)
+  g_qtd_z            = clamp_int(read_input_integer_register(28), 1, 10)
+  g_modo_espacamento = clamp_int(read_input_integer_register(29), 0, 1)
+  g_alternar_camada  = clamp_int(read_input_integer_register(30), 0, 1)
+
+  rx_alt = read_input_float_register(30)
+  if rx_alt > 0.005:
+    g_altura_caixa = clamp_val(rx_alt, 0.01, 0.25)
+  end
+  rx_px = read_input_float_register(31)
+  if rx_px > 0.005:
+    g_passo_x = clamp_val(rx_px, 0.01, 0.40)
+  end
+  rx_py = read_input_float_register(32)
+  if rx_py > 0.005:
+    g_passo_y = clamp_val(rx_py, 0.01, 0.40)
+  end
+
+  g_total_boxes = g_qtd_x * g_qtd_y * g_qtd_z
+  g_current_box = 0
+  g_current_i   = 0
+  g_current_j   = 0
+  g_current_k   = 0
+end
+
+def atualizar_parametros_dinamicos():
+  rx_vj = read_input_float_register(24)
+  rx_aj = read_input_float_register(25)
+  rx_vl = read_input_float_register(26)
+  rx_al = read_input_float_register(27)
+  rx_fz = read_input_float_register(28)
+  rx_tv = read_input_float_register(29)
+
+  if rx_vj > 0.01:
+    g_vel_j = clamp_val(rx_vj, 0.05, 1.50)
+  end
+  if rx_aj > 0.01:
+    g_acc_j = clamp_val(rx_aj, 0.10, 2.00)
+  end
+  if rx_vl > 0.01:
+    g_vel_l = clamp_val(rx_vl, 0.03, 0.50)
+  end
+  if rx_al > 0.01:
+    g_acc_l = clamp_val(rx_al, 0.10, 1.50)
+  end
+  if rx_fz > 0.005:
+    g_folga_z = clamp_val(rx_fz, 0.01, 0.20)
+  end
+  if rx_tv > 0.01:
+    g_tempo_vacuo = clamp_val(rx_tv, 0.05, 3.00)
+  end
+end
+
+thread rtde_monitor_thread():
+  while (not g_shutdown):
+    atualizar_parametros_dinamicos()
+    cmd = read_input_integer_register(24)
+
+    if cmd != g_prev_cmd:
+      if cmd == 1:
+        # START / RESUME
+        if g_state == ST_PAUSED:
+          g_paused = False
+          g_state  = ST_RUNNING
+        elif g_state != ST_RUNNING:
+          g_stop_req  = False
+          g_paused    = False
+          g_start_req = True
+        end
+      elif cmd == 2:
+        # PAUSE
+        if g_state == ST_RUNNING:
+          g_paused = True
+          g_state  = ST_PAUSED
+        end
+      elif cmd == 3:
+        # STOP (aborta lote atual e retorna ao estado STOPPED)
+        g_stop_req  = True
+        g_paused    = False
+        g_start_req = False
+      elif cmd == 4:
+        # APPLY_RECIPE (carrega receita quando parado/ocioso)
+        if g_state != ST_RUNNING:
+          carregar_receita_rtde()
+          g_stop_req = False
+          g_paused   = False
+          g_state    = ST_IDLE
+        end
+      elif cmd == 5:
+        # RESET
+        if g_state != ST_RUNNING:
+          g_current_box = 0
+          g_current_i   = 0
+          g_current_j   = 0
+          g_current_k   = 0
+          g_stop_req    = False
+          g_paused      = False
+          g_state       = ST_IDLE
+        end
+      elif cmd == 6:
+        # SHUTDOWN
+        g_stop_req  = True
+        g_paused    = False
+        g_start_req = False
+        g_shutdown  = True
+      end
+      g_prev_cmd = cmd
+    end
+
+    g_clock_s   = g_clock_s + get_steptime()
+    g_heartbeat = g_heartbeat + 1
+    publicar_telemetria()
+    sync()
+  end
+  g_state = ST_STOPPED
+  publicar_telemetria()
+end
+
+def aguardar_se_pausado():
+  while (g_paused and not g_stop_req):
+    sleep(0.04)
+  end
+  return (not g_stop_req)
+end
+
+def mover_j(pos):
+  if not aguardar_se_pausado():
+    return False
+  end
+  if is_within_safety_limits(pos):
+    movej(pos, a=g_acc_j, v=g_vel_j)
+    return (not g_stop_req)
+  else:
+    g_state = ST_ERROR_SAFETY
+    publicar_telemetria()
+    return False
+  end
+end
+
+def mover_l(pos):
+  if not aguardar_se_pausado():
+    return False
+  end
+  if is_within_safety_limits(pos):
+    movel(pos, a=g_acc_l, v=g_vel_l)
+    return (not g_stop_req)
+  else:
+    g_state = ST_ERROR_SAFETY
+    publicar_telemetria()
+    return False
+  end
+end
+
+def acionar_ventosa(ligar):
+  set_tool_digital_out(0, ligar)
+  if ligar:
+    g_vacuum_active = 1
+  else:
+    g_vacuum_active = 0
+  end
+  t_fim = g_clock_s + g_tempo_vacuo
+  while (g_clock_s < t_fim and not g_stop_req):
+    sleep(0.02)
+  end
+end
+
+def calcular_alvo_vetorial(caixa_0, borda_orig, borda_x, borda_y, i, j, k, qtd_x, qtd_y, altura_caixa, modo_espacamento, passo_x, passo_y, rot_z):
+  vx = borda_x[0] - borda_orig[0]
+  vy = borda_x[1] - borda_orig[1]
+  ux = borda_y[0] - borda_orig[0]
+  uy = borda_y[1] - borda_orig[1]
+
+  if modo_espacamento == 0:
+    # Modo 0 (Base paletizer.txt): distribui qtd_x x qtd_y entre os cantos do palete
+    div_x = 1
+    if qtd_x > 1:
+      div_x = qtd_x - 1
+    end
+    div_y = 1
+    if qtd_y > 1:
+      div_y = qtd_y - 1
+    end
+    passo_x_X = vx / div_x
+    passo_x_Y = vy / div_x
+    passo_y_X = ux / div_y
+    passo_y_Y = uy / div_y
+  else:
+    # Modo 1: passo fisico fixo (passo_x, passo_y) projetado nos eixos do palete
+    norm_x = sqrt(vx * vx + vy * vy)
+    norm_y = sqrt(ux * ux + uy * uy)
+    if norm_x < 0.0001:
+      norm_x = 1.0
+    end
+    if norm_y < 0.0001:
+      norm_y = 1.0
+    end
+    passo_x_X = (vx / norm_x) * passo_x
+    passo_x_Y = (vy / norm_x) * passo_x
+    passo_y_X = (ux / norm_y) * passo_y
+    passo_y_Y = (uy / norm_y) * passo_y
+  end
+
+  alvo_x = caixa_0[0] + (i * passo_x_X) + (j * passo_y_X)
+  alvo_y = caixa_0[1] + (i * passo_x_Y) + (j * passo_y_Y)
+  alvo_z = caixa_0[2] + (k * altura_caixa)
+
+  pose_base = p[alvo_x, alvo_y, alvo_z, caixa_0[3], caixa_0[4], caixa_0[5]]
+  if rot_z != 0.0:
+    return pose_trans(pose_base, p[0, 0, 0, 0, 0, rot_z])
+  end
+  return pose_base
+end
+
+def ponto_acima(pose, dz):
+  return p[pose[0], pose[1], pose[2] + dz, pose[3], pose[4], pose[5]]
+end
+
+def paletizacao_rtde():
+  set_safety_mode_transition_hardness(1)
+  set_tool_digital_out(0, False)
+  g_vacuum_active = 0
+  sleep(0.1)
+
+  if MODO_ENSINO_MANUAL:
+    home              = get_tcp("Home")
+    ponto_antes_caixa = get_tcp("Aproximacao da Caixa")
+    ponto_caixa       = get_tcp("Pegar Caixa (encostar ventosa na caixa)")
+    palet_start       = get_tcp("Aproximacao Inicial do Palete (Lado de cima)")
+    borda_origem      = get_tcp("Canto Origem do Palete (Caixa i=0, j=0)")
+    borda_eixo_x      = get_tcp("Canto Final do Eixo X (Caixa i=max, j=0)")
+    borda_eixo_y      = get_tcp("Canto Final do Eixo Y (Caixa i=0, j=max)")
+    caixa_0_pos       = get_tcp("Posicao exata da PRIMEIRA caixa no pallet (topo da caixa)")
+  else:
+    # Poses genericas seguras (TCP apontando para -Z, compativeis com UR10 CB3 no URSim)
+    home              = p[-0.15, -0.42, 0.42, 0.0, 3.14159, 0.0]
+    ponto_caixa       = p[-0.38, -0.38, 0.18, 0.0, 3.14159, 0.0]
+    ponto_antes_caixa = ponto_acima(ponto_caixa, 0.10)
+    palet_start       = p[ 0.12, -0.45, 0.38, 0.0, 3.14159, 0.0]
+    borda_origem      = p[ 0.02, -0.55, 0.16, 0.0, 3.14159, 0.0]
+    borda_eixo_x      = p[ 0.26, -0.55, 0.16, 0.0, 3.14159, 0.0]
+    borda_eixo_y      = p[ 0.02, -0.31, 0.16, 0.0, 3.14159, 0.0]
+    caixa_0_pos       = p[ 0.02, -0.55, 0.16, 0.0, 3.14159, 0.0]
+  end
+
+  carregar_receita_rtde()
+  atualizar_parametros_dinamicos()
+  g_state = ST_IDLE
+  publicar_telemetria()
+
+  th_rtde = run rtde_monitor_thread()
+
+  # Vai para a postura segura Home inicialmente
+  mover_j(home)
+
+  # Loop supervisor: aguarda comandos START / APPLY_RECIPE / SHUTDOWN
+  while (not g_shutdown):
+    if g_start_req:
+      g_start_req = False
+      g_stop_req  = False
+      g_paused    = False
+
+      if g_current_box >= g_total_boxes:
+        g_current_box = 0
+      end
+
+      g_state = ST_RUNNING
+      ok = True
+
+      k = 0
+      while (k < g_qtd_z and ok and not g_stop_req):
+        # Rotacao de 90 deg nas camadas impares se alternar_camada == 1
+        k_impar = k - 2 * floor(k / 2)
+        rot_z = 0.0
+        if g_alternar_camada == 1 and k_impar == 1:
+          rot_z = 1.5707963
+        end
+
+        i = 0
+        while (i < g_qtd_x and ok and not g_stop_req):
+          i_impar = i - 2 * floor(i / 2)
+          j_step = 0
+          while (j_step < g_qtd_y and ok and not g_stop_req):
+            # Ordem serpentina se alternar_camada == 1
+            if g_alternar_camada == 1 and i_impar == 1:
+              j = (g_qtd_y - 1) - j_step
+            else:
+              j = j_step
+            end
+
+            g_current_i = i
+            g_current_j = j
+            g_current_k = k
+
+            t_ciclo_ini = g_clock_s
+
+            # 1. Coleta da caixa (Pick) usando folga_z dinamica
+            ponto_antes_din = ponto_acima(ponto_caixa, g_folga_z + 0.05)
+            if ok:
+              ok = mover_j(ponto_antes_din)
+            end
+            if ok:
+              ok = mover_l(ponto_caixa)
+            end
+            if ok:
+              acionar_ventosa(True)
+            end
+            if ok:
+              ok = mover_l(ponto_antes_din)
+            end
+
+            # 2. Calculo dinamico da pose alvo no palete + aproximacao vertical
+            alvo_atual = calcular_alvo_vetorial(caixa_0_pos, borda_origem, borda_eixo_x, borda_eixo_y, i, j, k, g_qtd_x, g_qtd_y, g_altura_caixa, g_modo_espacamento, g_passo_x, g_passo_y, rot_z)
+            alvo_topo  = ponto_acima(alvo_atual, g_folga_z)
+            palet_seg  = ponto_acima(palet_start, k * g_altura_caixa)
+
+            if ok:
+              ok = mover_j(palet_seg)
+            end
+            if ok:
+              ok = mover_j(alvo_topo)
+            end
+            if ok:
+              ok = mover_l(alvo_atual)
+            end
+            if ok:
+              acionar_ventosa(False)
+            end
+            if ok:
+              ok = mover_l(alvo_topo)
+            end
+            if ok:
+              ok = mover_j(palet_seg)
+            end
+
+            if ok and not g_stop_req:
+              g_current_box  = g_current_box + 1
+              g_last_cycle_s = g_clock_s - t_ciclo_ini
+            end
+
+            j_step = j_step + 1
+          end
+          i = i + 1
+        end
+        k = k + 1
+      end
+
+      # Garante ventosa desligada ao fim do lote ou aborto
+      set_tool_digital_out(0, False)
+      g_vacuum_active = 0
+
+      if g_state == ST_ERROR_SAFETY:
+        # Mantem estado de erro ate RESET ou APPLY_RECIPE
+        sleep(0.05)
+      elif g_stop_req:
+        g_stop_req = False
+        if not g_shutdown:
+          mover_j(home)
+        end
+        g_state = ST_STOPPED
+      elif ok:
+        mover_j(home)
+        g_state = ST_COMPLETED
+      end
+    end
+
+    sleep(0.05)
+  end
+
+  kill th_rtde
+  set_tool_digital_out(0, False)
+  g_vacuum_active = 0
+  g_state = ST_STOPPED
+  publicar_telemetria()
+end
+
+paletizacao_rtde()

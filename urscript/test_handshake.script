@@ -1,0 +1,22 @@
+def handshake_loop():
+  hb = 0
+  write_output_integer_register(24, 0)
+  while (read_input_integer_register(24) != 3):
+    rx_recipe = read_input_integer_register(25)
+    rx_vel_l  = read_input_float_register(26)
+    rx_folga  = read_input_float_register(28)
+
+    write_output_integer_register(24, 1)
+    write_output_integer_register(25, rx_recipe)
+    write_output_float_register(25, rx_vel_l)
+    write_output_float_register(26, rx_folga)
+
+    hb = hb + 1
+    write_output_integer_register(32, hb)
+    sleep(0.04)
+  end
+  write_output_integer_register(24, 5)
+  sync()
+end
+
+handshake_loop()

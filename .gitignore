@@ -1,0 +1,14 @@
+# Ambientes virtuais e cache Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Build local do Sphinx
+docs/build/
+
+# Arquivos temporários de editor/SO
+.DS_Store
+.vscode/
+*.log
