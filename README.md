@@ -1,108 +1,138 @@
 # UR10 Flexible Palletizer — Real-Time Parameterized Control via Python RTDE
 
+[![Sphinx Docs](https://img.shields.io/badge/docs-Sphinx%20GitHub%20Pages-blue)](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/)
 [![Technical Report](https://img.shields.io/badge/report-REPORT.md-green)](REPORT.md)
-[![Protocol](https://img.shields.io/badge/protocol-RTDE%20v2%20(TCP%2030004)-blue)](REPORT.md#2-protocolo-de-comunicação-escolhido-rtde-v2)
+[![Protocol](https://img.shields.io/badge/protocol-RTDE%20v2%20(TCP%2030004)-informational)](REPORT.md#2-communication-protocol-rtde-v2)
 [![Robot](https://img.shields.io/badge/URSim-UR10%20CB3-orange)](https://hub.docker.com/r/universalrobots/ursim_cb3)
 [![Python](https://img.shields.io/badge/managed%20by-uv%20%7C%20Python%203.10%2B-purple)](pyproject.toml)
 
-Aplicação completa de **paletização industrial flexível e parametrizada** desenvolvida e validada no **URSim (Universal Robots UR10 CB3 / Polyscope 3.15)**. O cálculo dinâmico de trajetórias multicamada é executado em **URScript** a partir de pontos genéricos de referência, enquanto uma aplicação externa em **Python** (gerenciada com `uv`) seleciona receitas e ajusta parâmetros operacionais em tempo real via protocolo **RTDE v2** (porta TCP `30004`).
+Complete **flexible and parameterized industrial palletizing** application developed and validated in **URSim (Universal Robots UR10 CB3 / Polyscope 3.15)**. Dynamic multi-layer trajectory computation runs natively in **URScript** from generic reference poses, while an external **Python** supervisor (managed with `uv`) selects recipes and tunes operational parameters in real time over **RTDE v2** (TCP port `30004`).
 
-* **[Ler o Relatório Técnico Sintético (`REPORT.md`)](REPORT.md)**
-* **[Código URScript Parametrizado (`urscript/palletizer.script`)](urscript/palletizer.script)**
-* **Documentação da API (Sphinx):** build local em `docs/build/html/index.html`
+* **[Browse the Sphinx Documentation & Embedded Video (GitHub Pages)](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/)**
+* **[Read the Synthetic Technical Report (`REPORT.md`)](REPORT.md)**
+* **[View the Parameterized URScript (`urscript/palletizer.script`)](urscript/palletizer.script)**
 
 ---
 
-## Arquitetura do Sistema
+## Video Demonstration (URSim + Real-Time RTDE)
+
+[![Watch UR10 Palletizer Simulation in URSim](media/palletizer_preview.png)](media/palletizer_demo.mp4)
+
+> **[Open / download full video (`media/palletizer_demo.mp4`)](media/palletizer_demo.mp4)** — live validation of **Recipe #3** (`3×2×2`, fixed pitch `100×110 mm`, serpentine sweep + 90° interlocking rotation on Layer 2), showcasing real-time updates to `folga_z` (`0.060 → 0.080 m`), `speed_slider` (`100% → 90%`), and `PAUSE` / `RESUME` commands from the Python CLI.  
+> *(An embedded HTML5 video player is also available on the [Sphinx Validation & Demo Page](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/validation.html).)*
+
+---
+
+## System Architecture
 
 ```text
 +-------------------------------------------------------------------------+
-|                  Aplicação Externa — Python 3.10+ (uv)                  |
+|                  External Application — Python 3.10+ (uv)               |
 |                                                                         |
-|  [main.py / cli.py]    ---> CLI interativa (receitas, set, pause/stop)  |
+|  [main.py / cli.py]    ---> Interactive CLI (recipes, set, pause/stop)  |
 |         |                                                               |
-|  [supervisor.py]       ---> Máquina de comandos, receitas & validações  |
-|         +---> [recipes.py]      (Catálogo de receitas + bounds seguros) |
-|         +---> [csv_logger.py]   (Telemetria contínua em data/*.csv)     |
-|         +---> [rtde_client.py]  (Cliente RTDE v2 puro + upload :30002)  |
+|  [supervisor.py]       ---> Command state machine, recipes & bounds     |
+|         +---> [recipes.py]      (Recipe catalog + safe clamping bounds) |
+|         +---> [csv_logger.py]   (Continuous telemetry to data/*.csv)    |
+|         +---> [rtde_client.py]  (Pure Python RTDE v2 + upload :30002)   |
 +-------------------------------------------------------------------------+
                  ^                                       |
   output GP 24-32|         RTDE v2 — TCP :30004          | input GP 24-32
-  TCP pose,      |         (25–125 Hz bidirecional)      | + speed_slider
+  TCP pose,      |         (25–125 Hz bidirectional)     | + speed_slider
   speed_scaling  |                                       v
 +-------------------------------------------------------------------------+
-|              Container Docker: universalrobots/ursim_cb3                |
+|              Docker Container: universalrobots/ursim_cb3                |
 |                  UR10 CB3 — Polyscope 3.15 (noVNC :6080)                |
 |                                                                         |
 |  [palletizer.script / palletizer.urp]                                   |
-|   ├── Thread RTDE (125 Hz): lê comandos/parâmetros e publica telemetria |
-|   ├── Cálculo Vetorial Dinâmico: pose alvo (i, j, k) + amarração 90°    |
-|   └── Segurança: is_within_safety_limits() + controle da ventosa DO[0]  |
+|   ├── RTDE Thread (125 Hz): reads commands/params & publishes telemetry |
+|   ├── Dynamic Vector Planner: target pose (i, j, k) + 90° interlocking  |
+|   └── Safety Layer: is_within_safety_limits() + vacuum gripper DO[0]    |
 +-------------------------------------------------------------------------+
 ```
 
-### Principais Funcionalidades
+### Key Features
 
-* **Cálculo dinâmico por pontos genéricos:** dispensa o ensino caixa a caixa; todas as poses $(i, j, k)$ são derivadas de `borda_origem`, `borda_eixo_x`, `borda_eixo_y` e `caixa_0_pos` (com suporte opcional a ensino guiado via Freedrive `get_tcp()`).
-* **Dois modos geométricos de distribuição:**
-  * `modo = 0` (**Auto-bordas**): distribui automaticamente a grade `qtd_x × qtd_y` entre os cantos do palete.
-  * `modo = 1` (**Passo fixo**): projeta os espaçamentos físicos `(passo_x, passo_y)` [m] sobre os vetores unitários do palete.
-* **Multicamadas com amarração estrutural:** empilhamento em $Z$ por `altura_caixa`, padrão serpentina opcional e rotação automática de $+90^\circ$ no TCP nas camadas ímpares via `pose_trans()`.
-* **Ajuste operacional em tempo real (sem interromper o ciclo):** alteração instantânea de `vel_j`, `acc_j`, `vel_l`, `acc_l`, `folga_z`, `tempo_vacuo` e `speed_slider_fraction`, além de `PAUSE` / `RESUME` / `STOP` / `RESET`.
-* **Zero dependências C++ externas:** cliente RTDE v2 binário implementado em Python puro (`socket` + `struct`) usando exclusivamente os registradores **GP `24–32`** (livres de conflitos com Fieldbus no CB3).
+* **Dynamic trajectory calculation from generic poses:** eliminates point-by-point teaching; every box pose $(i, j, k)$ is derived from `borda_origem`, `borda_eixo_x`, `borda_eixo_y`, and `caixa_0_pos` (with optional Freedrive teaching via `get_tcp()`).
+* **Dual geometric spacing modes:**
+  * `mode = 0` (**Auto-border**): evenly distributes the `qtd_x × qtd_y` grid across the taught pallet corners.
+  * `mode = 1` (**Fixed pitch**): projects physical spacings `(passo_x, passo_y)` [m] along the pallet's unit basis vectors.
+* **Multi-layer stacking with structural interlocking:** vertical layer offset via `altura_caixa`, optional serpentine sweep, and automatic $+90^\circ$ TCP rotation on odd layers using `pose_trans()`.
+* **Live runtime parameter tuning (no cycle stop):** on-the-fly updates to `vel_j`, `acc_j`, `vel_l`, `acc_l`, `folga_z`, `tempo_vacuo`, and `speed_slider_fraction`, plus `PAUSE` / `RESUME` / `STOP` / `RESET`.
+* **Zero C++ driver conflicts:** pure-Python binary RTDE v2 client (`socket` + `struct`) operating exclusively on **GP registers `24–32`** (conflict-free range on CB3 controllers).
 
 ---
 
-## Estrutura do Repositório
+## Telemetry Results & Figures
+
+The figures below are generated directly from real URSim telemetry logs (`data/palletizer_*.csv`) via `scripts/plot_telemetry.py`:
+
+### 1. 3D Cartesian TCP Trajectory & Top-Down (X, Y) Projection
+![3D TCP Trajectory and XY Projection](figures/fig1_tcp_trajectory_3d.png)
+
+### 2. Real-Time RTDE Parameter Updates, Vacuum State & State Machine
+![Real-Time RTDE Parameters and State Machine](figures/fig2_realtime_parameters_states.png)
+
+### 3. Pick-and-Place Cycle Time per Box & RTDE Heartbeat Integrity
+![Cycle Times per Box and RTDE Heartbeat](figures/fig3_cycle_times_heartbeat.png)
+
+---
+
+## Repository Structure
 
 ```text
 ur10-palletizer-rtde/
-├── pyproject.toml                  # Configuração do projeto e grupos de dependências (uv)
-├── uv.lock                         # Lockfile para reprodutibilidade exata
-├── README.md                       # Visão geral e guia de reprodução (este arquivo)
-├── REPORT.md                       # Relatório Técnico Sintético (protocolo, mapa RTDE e validação)
-├── main.py                         # Ponto de entrada da aplicação externa (CLI RTDE)
+├── .github/workflows/docs.yml      # CI/CD: builds Sphinx with uv and deploys to GitHub Pages
+├── pyproject.toml                  # Project metadata, runtime & dev dependencies (uv)
+├── uv.lock                         # Lockfile for reproducible environments
+├── README.md                       # Project overview, video, plots, and execution guide
+├── REPORT.md                       # Synthetic Technical Report (protocol, RTDE map, validation)
+├── main.py                         # External application entry point (RTDE CLI)
 ├── urscript/
-│   ├── palletizer.script           # Lógica parametrizada completa em URScript
-│   ├── palletizer.urp              # Programa URSim (salvo no Polyscope referenciando o .script)
-│   └── test_handshake.script       # Script mínimo de validação do canal RTDE
+│   ├── palletizer.script           # Complete parameterized URScript logic
+│   ├── palletizer.urp              # URSim program referencing palletizer.script
+│   └── test_handshake.script       # Minimal RTDE channel verification script
 ├── src/ur10_palletizer/
 │   ├── __init__.py
-│   ├── registers.py                # Mapa de registradores GP 24-32, Command e PalletizerState
-│   ├── rtde_client.py              # Cliente RTDE v2 puro (TCP 30004) + envio URScript (30002)
-│   ├── recipes.py                  # Dataclass PalletRecipe, limites seguros e catálogo padrão
-│   ├── supervisor.py               # Orquestração RTDE, comandos, runtime params e parada segura
-│   ├── cli.py                      # Interface interativa de linha de comando
-│   └── csv_logger.py               # Gravador assíncrono de telemetria em CSV
+│   ├── registers.py                # GP 24-32 register map, Command & PalletizerState enums
+│   ├── rtde_client.py              # Pure Python RTDE v2 client (:30004) + URScript upload (:30002)
+│   ├── recipes.py                  # PalletRecipe dataclass, safe bounds & default catalog
+│   ├── supervisor.py               # RTDE orchestration, commands, runtime tuning & safe stop
+│   ├── cli.py                      # Interactive terminal interface
+│   └── csv_logger.py               # Asynchronous CSV telemetry logger
 ├── scripts/
-│   ├── test_rtde_handshake.py      # Validação da Fase 2 (handshake bidirecional RTDE)
-│   └── test_palletizer_cycle.py    # Validação automatizada da Fase 3 (ciclo 2x2x2 + pause/boost)
-├── data/                           # Logs CSV coletados durante as validações no URSim
-└── docs/                           # Documentação técnica em Sphinx
+│   ├── test_rtde_handshake.py      # Phase 2 test: bidirectional RTDE handshake
+│   ├── test_palletizer_cycle.py    # Phase 3 test: automated 2x2x2 cycle + pause/live boost
+│   └── plot_telemetry.py           # 300 DPI telemetry plotting script from data/*.csv
+├── data/                           # Real CSV telemetry recorded during URSim tests
+├── figures/                        # High-resolution plots generated by plot_telemetry.py
+├── media/                          # Simulation demo video and thumbnail preview
+└── docs/                           # Sphinx documentation source
     └── source/
         ├── conf.py
         ├── index.rst
+        ├── validation.rst
         └── api.rst
 ```
 
 ---
 
-## Catálogo de Receitas Pré-Configuradas
+## Pre-Configured Recipe Catalog
 
-| ID | Nome | Grade `(X×Y×Z)` | Caixas | Modo Geométrico | Padrão | `vel_l` [m/s] | `folga_z` [m] |
+| ID | Name | Grid `(X×Y×Z)` | Boxes | Spacing Mode | Pattern | `vel_l` [m/s] | `folga_z` [m] |
 | :-: | :--- | :---: | :---: | :--- | :--- | :---: | :---: |
-| `1` | `multicamada_2x2x2` | `2×2×2` | 8 | Auto-bordas (`0`) | Serpentina + 90° | `0.22` | `0.050` |
-| `2` | `base_4x4x1` | `4×4×1` | 16 | Auto-bordas (`0`) | Linear | `0.15` | `0.050` |
-| `3` | `passo_fixo_3x2x2` | `3×2×2` | 12 | Passo fixo `100×110 mm` (`1`) | Serpentina + 90° | `0.28` | `0.060` |
-| `4` | `alta_velocidade_3x3x2` | `3×3×2` | 18 | Auto-bordas (`0`) | Serpentina + 90° | `0.35` | `0.040` |
+| `1` | `multicamada_2x2x2` | `2×2×2` | 8 | Auto-border (`0`) | Serpentine + 90° | `0.22` | `0.050` |
+| `2` | `base_4x4x1` | `4×4×1` | 16 | Auto-border (`0`) | Linear | `0.15` | `0.050` |
+| `3` | `passo_fixo_3x2x2` | `3×2×2` | 12 | Fixed pitch `100×110 mm` (`1`) | Serpentine + 90° | `0.28` | `0.060` |
+| `4` | `alta_velocidade_3x3x2` | `3×3×2` | 18 | Auto-border (`0`) | Serpentine + 90° | `0.35` | `0.040` |
 
-> Também é possível criar receitas arbitrárias em tempo de execução pelo comando `custom` na CLI.
+> Arbitrary custom recipes can also be created at runtime using the `custom` command in the CLI.
 
 ---
 
-## Pré-Requisitos e Execução Passo a Passo
+## Step-by-Step Setup & Execution
 
-### 1. Subir o URSim (UR10 CB3) no Docker
+### 1. Launch URSim (UR10 CB3) via Docker
 
 ```bash
 mkdir -p ~/projetos_ur
@@ -121,75 +151,73 @@ docker run -d \
   universalrobots/ursim_cb3
 ```
 
-1. Acesse `http://localhost:6080/vnc.html`.
-2. Inicialize o robô (**ON → Start**) até o indicador ficar **Normal (verde)**.
-3. Abra a aba **Move** para acompanhar o manipulador UR10 em 3D.
+Open `http://localhost:6080/vnc.html`, initialize the robot (**ON → Start**) until status turns **Normal (green)**, and switch to the **Move** tab to watch the 3D manipulator.
 
-### 2. Sincronizar o Repositório com `uv`
+### 2. Clone and Sync the Environment with `uv`
 
 ```bash
-git clone <URL-DO-SEU-REPOSITORIO>
-cd ur10-palletizer-rtde
+git clone [https://github.com/JvFg92/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE.git](https://github.com/JvFg92/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE.git)
+cd UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE
 uv sync
 ```
 
-### 3. Executar a Aplicação Externa (Supervisor RTDE)
-
-* **Modo padrão** (envia automaticamente `urscript/palletizer.script` pela porta `30002` e conecta ao RTDE na `30004`):
-
-  ```bash
-  uv run main.py --host 127.0.0.1 --log
-  ```
-
-* **Modo Polyscope `.urp`** (quando o programa `palletizer.urp` já foi iniciado manualmente no Polyscope):
-
-  ```bash
-  uv run main.py --host 127.0.0.1 --no-upload --log
-  ```
-
-### 4. Comandos Interativos da CLI (`ur10-palletizer>`)
-
-| Comando | Ação |
-| :--- | :--- |
-| `recipes` | Lista o catálogo de receitas disponíveis |
-| `load <id>` | Carrega uma receita do catálogo no URScript (ex.: `load 3`) |
-| `custom` | Cria e envia uma receita personalizada interativamente |
-| `start` / `pause` / `stop` / `reset` | Controla a máquina de estados da paletização |
-| `set <param> <valor>` | Ajusta em tempo real (`vel_j`, `acc_j`, `vel_l`, `acc_l`, `folga_z`, `tempo_vacuo`, `slider`) |
-| `status` | Exibe telemetria completa atual (estado, progresso, ventosa, TCP, heartbeat) |
-| `watch` | Monitoramento contínuo ao vivo (`Ctrl+C` retorna ao prompt sem parar o robô) |
-| `log on` / `log off` | Inicia ou encerra a gravação em `data/palletizer_*.csv` |
-| `quit` | Encerra com parada segura (`STOP` + `SHUTDOWN`) e fecha a sessão RTDE |
-
-### 5. Scripts de Validação Automatizada
+### 3. Run the External RTDE Supervisor
 
 ```bash
-# Validação do handshake bidirecional RTDE (registradores GP 24-32)
+# Default mode: uploads urscript/palletizer.script via port 30002 and starts RTDE CLI
+uv run main.py --host 127.0.0.1 --log
+
+# Polyscope .urp mode (when palletizer.urp is already running in URSim):
+uv run main.py --host 127.0.0.1 --no-upload --log
+```
+
+### 4. Interactive CLI Commands (`ur10-palletizer>`)
+
+| Command | Action |
+| :--- | :--- |
+| `recipes` | Lists all available recipes in the catalog |
+| `load <id>` | Selects and loads a recipe into URScript (e.g., `load 3`) |
+| `custom` | Interactively creates and uploads a custom recipe |
+| `start` / `pause` / `stop` / `reset` | Controls the palletizer state machine |
+| `set <param> <value>` | Live runtime tuning (`vel_j`, `acc_j`, `vel_l`, `acc_l`, `folga_z`, `tempo_vacuo`, `slider`) |
+| `status` | Prints full real-time telemetry snapshot (state, box progress, vacuum, TCP, heartbeat) |
+| `watch` | Streams live telemetry (`Ctrl+C` returns to prompt without stopping the robot) |
+| `log on` / `log off` | Starts or stops CSV logging to `data/palletizer_*.csv` |
+| `quit` | Sends safe `STOP` + `SHUTDOWN` and cleanly closes the RTDE session |
+
+### 5. Automated Validation & Telemetry Plots
+
+```bash
+# Bidirectional RTDE handshake test (GP registers 24-32)
 uv run python scripts/test_rtde_handshake.py --host 127.0.0.1
 
-# Validação completa de ciclo 2x2x2 + pause/resume + ajuste ao vivo de vel_l/folga_z/slider
+# Automated 2x2x2 cycle + pause/resume + live vel_l/folga_z/slider updates
 uv run python scripts/test_palletizer_cycle.py --host 127.0.0.1
+
+# Regenerate 300 DPI telemetry figures from the latest CSV in data/
+uv run python scripts/plot_telemetry.py
 ```
 
 ---
 
-## Gerando e Executando o Programa `.urp` no Polyscope
+## Creating the Polyscope `.urp` Program
 
-1. Copie `urscript/palletizer.script` para o volume compartilhado do container:
+1. Copy `urscript/palletizer.script` to the container's shared volume:
    ```bash
    cp urscript/palletizer.script ~/projetos_ur/palletizer.script
    ```
-2. No Polyscope (`http://localhost:6080/vnc.html`), acesse **Program Robot → Empty Program**.
-3. Em **Structure → Advanced → Script**, selecione **File**, escolha `/ursim/programs/palletizer.script` e salve o programa como **`palletizer.urp`**.
-4. Inicie o programa pelo botão **Play** no Polyscope e conecte o supervisor Python com `--no-upload`.
+2. In Polyscope (`http://localhost:6080/vnc.html`), navigate to **Program Robot → Empty Program → Structure → Advanced → Script → File** and select `/ursim/programs/palletizer.script`.
+3. Save the program as **`palletizer.urp`**, press **Play**, and connect the Python supervisor using `--no-upload`.
 
 ---
 
-## Documentação da API (Sphinx)
+## Sphinx Documentation (Online & Local Build)
+
+* **Online Portal (GitHub Pages):** [https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/](https://jvfg92.github.io/UR10-Flexible-Palletizer---Real-Time-Parameterized-Control-via-Python-RTDE/)
+
+To build and preview the Sphinx HTML site locally:
 
 ```bash
 uv run sphinx-build -b html docs/source docs/build/html
 uv run python -m http.server 8000 --directory docs/build/html
 ```
-
-Acesse `http://localhost:8000` no navegador para consultar a referência de módulos e docstrings.

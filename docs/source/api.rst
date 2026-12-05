@@ -1,43 +1,43 @@
-Referência da API
-=================
+API Reference
+=============
 
-Mapa de Registradores RTDE
---------------------------
+RTDE Register Map
+-----------------
 
 .. automodule:: ur10_palletizer.registers
    :members:
    :show-inheritance:
 
-Cliente RTDE v2
----------------
+Pure-Python RTDE v2 Client
+--------------------------
 
 .. automodule:: ur10_palletizer.rtde_client
    :members:
    :show-inheritance:
 
-Receitas Parametrizadas
------------------------
+Parameterized Pallet Recipes
+----------------------------
 
 .. automodule:: ur10_palletizer.recipes
    :members:
    :show-inheritance:
 
-Supervisor Operacional
+Operational Supervisor
 ----------------------
 
 .. automodule:: ur10_palletizer.supervisor
    :members:
    :show-inheritance:
 
-Interface CLI
--------------
+Interactive CLI
+---------------
 
 .. automodule:: ur10_palletizer.cli
    :members:
    :show-inheritance:
 
-Logger CSV de Telemetria
-------------------------
+CSV Telemetry Logger
+--------------------
 
 .. automodule:: ur10_palletizer.csv_logger
    :members:
